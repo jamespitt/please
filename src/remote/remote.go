@@ -112,8 +112,11 @@ type Client struct {
 	// User's home directory.
 	userHome string
 
-	// Remote build ID
+	// Remote build ID. This correlates the requests of all the invocations of Please in a build.
 	buildID string
+
+	// ID of this invocation of Please, unique to this process.
+	invocationID string
 
 	// Whether the action cache reported updatability
 	actionCacheUpdatable bool
@@ -173,6 +176,7 @@ func New(state *core.BuildState) *Client {
 		fileMetadataCache: filemetadata.NewNoopCache(),
 		shellPath:         state.Config.Remote.Shell,
 		buildID:           state.Config.Remote.BuildID,
+		invocationID:      uuid.NewString(),
 		stats:             newStatsHandler(),
 	}
 	go c.CheckInitialised() // Kick off init now, but we don't have to wait for it.
@@ -786,7 +790,7 @@ func (c *Client) reallyExecute(target *core.BuildTarget, command *pb.Command, di
 		}
 	}()
 
-	resp, err := c.client.ExecuteAndWaitProgress(c.contextWithMetadata(target), &pb.ExecuteRequest{
+	resp, err := c.client.ExecuteAndWaitProgress(c.contextWithMetadata(target, digest), &pb.ExecuteRequest{
 		InstanceName:    c.instance,
 		ActionDigest:    digest,
 		SkipCacheLookup: skipCacheLookup,

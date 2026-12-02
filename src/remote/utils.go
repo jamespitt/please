@@ -768,11 +768,13 @@ func (cred tokenCredProvider) RequireTransportSecurity() bool {
 	return false // Allow these to be provided over an insecure channel; this facilitates e.g. service meshes like Istio.
 }
 
-// contextWithMetadata returns a context with metadata corresponding to the given build target.
-func (c *Client) contextWithMetadata(target *core.BuildTarget) context.Context {
+// contextWithMetadata returns a context with metadata corresponding to the given build target and action.
+func (c *Client) contextWithMetadata(target *core.BuildTarget, digest *pb.Digest) context.Context {
 	const key = "build.bazel.remote.execution.v2.requestmetadata-bin" // as defined by the proto
 	b, _ := proto.Marshal(&pb.RequestMetadata{
-		ActionId:                target.Label.String(),
+		ActionId:                digest.Hash,
+		TargetId:                target.Label.String(),
+		ToolInvocationId:        c.invocationID,
 		CorrelatedInvocationsId: c.buildID,
 		ToolDetails: &pb.ToolDetails{
 			ToolName:    "please",

@@ -12,6 +12,8 @@ import (
 	"github.com/bazelbuild/remote-apis/build/bazel/semver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/thought-machine/please/src/core"
@@ -633,4 +635,34 @@ func TestCommandPlatformMatchesAction(t *testing.T) {
 	runCmd, err := c.buildCommand(target, &pb.Directory{}, false, true, false, 0)
 	require.NoError(t, err)
 	assert.Equal(t, expected, runCmd.Platform)
+}
+
+func TestContextWithMetadata(t *testing.T) {
+	state := core.NewDefaultBuildState()
+	state.Config.Remote.BuildID = "build-1"
+	c := New(state)
+	target := core.NewBuildTarget(core.ParseBuildLabel("//pkg:target", ""))
+
+	md := func(c *Client, digest *pb.Digest) *pb.RequestMetadata {
+		out, ok := metadata.FromOutgoingContext(c.contextWithMetadata(target, digest))
+		require.True(t, ok)
+		values := out.Get("build.bazel.remote.execution.v2.requestmetadata-bin")
+		require.Len(t, values, 1)
+		msg := &pb.RequestMetadata{}
+		require.NoError(t, proto.Unmarshal([]byte(values[0]), msg))
+		return msg
+	}
+
+	msg := md(c, &pb.Digest{Hash: "abc", SizeBytes: 3})
+	assert.Equal(t, "abc", msg.ActionId)
+	assert.Equal(t, "//pkg:target", msg.TargetId)
+	assert.Equal(t, "build-1", msg.CorrelatedInvocationsId)
+	assert.Equal(t, "please", msg.ToolDetails.ToolName)
+	assert.NotEmpty(t, msg.ToolInvocationId)
+	assert.NotEqual(t, msg.ToolInvocationId, msg.CorrelatedInvocationsId)
+
+	// Another process in the same build has the same correlation ID but is a different invocation.
+	other := md(New(state), &pb.Digest{Hash: "abc", SizeBytes: 3})
+	assert.Equal(t, msg.CorrelatedInvocationsId, other.CorrelatedInvocationsId)
+	assert.NotEqual(t, msg.ToolInvocationId, other.ToolInvocationId)
 }
