@@ -1,6 +1,10 @@
 package remote
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +103,9 @@ func (u *actionUsage) readPOSIXUsage(b []byte) bool {
 	return true
 }
 
+// usageFileActions is the number of actions that are listed in the usage file.
+const usageFileActions = 20
+
 // A usageTracker keeps track of the resources used by the actions that this client has executed.
 type usageTracker struct {
 	mutex sync.Mutex
@@ -106,8 +113,10 @@ type usageTracker struct {
 	executed int
 	// The number of those that reported their resource usage.
 	reported int
-	// The reported action that used the most memory.
-	largest actionUsage
+	// The total CPU time that those reported.
+	cpu time.Duration
+	// The reported actions that used the most memory, largest first.
+	largest []actionUsage
 }
 
 // record notes the usage of an executed action.
@@ -121,17 +130,35 @@ func (t *usageTracker) record(target *core.BuildTarget, digest *pb.Digest, md *p
 	}
 	u.target, u.digest = target, digest
 	t.reported++
-	if t.largest.target == nil || u.memoryBytes > t.largest.memoryBytes {
-		t.largest = u
+	t.cpu += u.cpu
+	// Insert after any action of the same size, so the first one we saw is listed first.
+	i, _ := slices.BinarySearchFunc(t.largest, u, func(a, b actionUsage) int {
+		if a.memoryBytes >= b.memoryBytes {
+			return -1
+		}
+		return 1
+	})
+	if i < usageFileActions {
+		t.largest = slices.Insert(t.largest, i, u)
+		if len(t.largest) > usageFileActions {
+			t.largest = t.largest[:usageFileActions]
+		}
 	}
 	return u, true
 }
 
-// summary returns the number of executed actions, the number that reported usage, and the largest of them.
-func (t *usageTracker) summary() (executed, reported int, largest actionUsage) {
+// A usageSummary is a snapshot of a usageTracker.
+type usageSummary struct {
+	executed, reported int
+	cpu                time.Duration
+	largest            []actionUsage
+}
+
+// summary returns the totals so far and the actions that used the most memory.
+func (t *usageTracker) summary() usageSummary {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
-	return t.executed, t.reported, t.largest
+	return usageSummary{executed: t.executed, reported: t.reported, cpu: t.cpu, largest: slices.Clone(t.largest)}
 }
 
 // recordUsage records the resource usage of an action that was executed (not retrieved from a cache) and logs it.
@@ -146,13 +173,71 @@ func (c *Client) recordUsage(target *core.BuildTarget, digest *pb.Digest, ar *pb
 	}
 }
 
-// ReportUsage logs a summary of the resources used by the actions that this client executed remotely.
+// ReportUsage logs a summary of the resources used by the actions that this client executed remotely, and writes
+// it to the file configured by remote.UsageFile if there is one.
 func (c *Client) ReportUsage() {
-	executed, reported, largest := c.usage.summary()
-	if reported == 0 {
-		return
+	s := c.usage.summary()
+	if s.reported > 0 {
+		largest := s.largest[0]
+		log.Info("Largest of %d remotely executed actions (%d reported usage): %s used %s of memory (on %s)%s",
+			s.executed, s.reported, largest.target.Label, humanize.IBytes(uint64(max(largest.memoryBytes, 0))), largest.worker,
+			c.actionURL(largest.digest, true))
 	}
-	log.Info("Largest of %d remotely executed actions (%d reported usage): %s used %s of memory (on %s)%s",
-		executed, reported, largest.target.Label, humanize.IBytes(uint64(max(largest.memoryBytes, 0))), largest.worker,
-		c.actionURL(largest.digest, true))
+	if file := c.state.Config.Remote.UsageFile; file != "" {
+		if err := c.writeUsageFile(file, s); err != nil {
+			log.Warning("Failed to write remote usage summary to %s: %s", file, err)
+		}
+	}
+}
+
+// The JSON structures written to the usage file. Memory is in bytes and times in seconds.
+type usageFile struct {
+	ExecutedActions int `json:"executed_actions"`
+	// The number of executed actions whose worker reported resource usage; only these are counted below.
+	ReportedActions int     `json:"reported_actions"`
+	MaxMemoryBytes  int64   `json:"max_memory_bytes"`
+	TotalCPUSeconds float64 `json:"total_cpu_seconds"`
+	// The actions that used the most memory, largest first.
+	LargestActions []usageFileAction `json:"largest_actions"`
+}
+
+type usageFileAction struct {
+	Target           string  `json:"target"`
+	Action           string  `json:"action"`
+	URL              string  `json:"url,omitempty"`
+	Worker           string  `json:"worker,omitempty"`
+	MemoryBytes      int64   `json:"memory_bytes"`
+	CPUSeconds       float64 `json:"cpu_seconds"`
+	ExecutionSeconds float64 `json:"execution_seconds"`
+}
+
+func (c *Client) writeUsageFile(file string, s usageSummary) error {
+	out := usageFile{
+		ExecutedActions: s.executed,
+		ReportedActions: s.reported,
+		TotalCPUSeconds: s.cpu.Seconds(),
+		LargestActions:  make([]usageFileAction, 0, len(s.largest)),
+	}
+	for _, u := range s.largest {
+		out.LargestActions = append(out.LargestActions, usageFileAction{
+			Target:           u.target.Label.String(),
+			Action:           u.digest.Hash,
+			URL:              c.actionURL(u.digest, false),
+			Worker:           u.worker,
+			MemoryBytes:      u.memoryBytes,
+			CPUSeconds:       u.cpu.Seconds(),
+			ExecutionSeconds: u.execution.Seconds(),
+		})
+	}
+	if len(s.largest) > 0 {
+		out.MaxMemoryBytes = s.largest[0].memoryBytes
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(file), core.DirPermissions); err != nil {
+		return err
+	}
+	return os.WriteFile(file, append(b, '\n'), 0o644)
 }
