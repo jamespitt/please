@@ -94,6 +94,8 @@ type RemoteClient interface {
 	PrintHashes(target *BuildTarget, isTest bool)
 	// DataRate returns an estimate of the current in/out RPC data rates and totals so far in bytes per second.
 	DataRate() (int, int, int, int)
+	// ReportUsage logs a summary of the resources used by the actions that were executed remotely.
+	ReportUsage()
 	// Disconnect disconnects from the remote execution server.
 	Disconnect() error
 	// SubrepoFS returns a virtual filesystem for the subrepo target

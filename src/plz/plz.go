@@ -52,6 +52,7 @@ func Run(targets, preTargets []core.BuildLabel, state *core.BuildState, progress
 		if state.RemoteClient != nil {
 			_, _, in, out := state.RemoteClient.DataRate()
 			log.Info("Total remote RPC data in: %d out: %d", in, out)
+			state.RemoteClient.ReportUsage()
 		}
 		state.CloseResults()
 		metrics.Push(state.Config.Metrics, state.Config.IsRemoteExecution())

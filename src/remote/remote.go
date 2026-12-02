@@ -121,6 +121,9 @@ type Client struct {
 	// Stats used to report RPC data rates
 	stats *statsHandler
 
+	// Resources reported by the workers for the actions we executed
+	usage usageTracker
+
 	// Used to store and retrieve action results to reduce RPC calls when re-building targets
 	mdStore buildMetadataStore
 
@@ -845,6 +848,9 @@ func (c *Client) reallyExecute(target *core.BuildTarget, command *pb.Command, di
 		failed := respErr != nil || response.Result.ExitCode != 0
 		metadata, err := c.buildMetadata(target, response.Result, needStdout || failed, failed)
 		logResponseTimings(target, response.Result)
+		if !response.CachedResult {
+			c.recordUsage(target, digest, response.Result)
+		}
 		// The original error is higher priority than us trying to retrieve the
 		// output of the thing that failed.
 		if respErr != nil {
